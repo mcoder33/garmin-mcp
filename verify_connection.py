@@ -1,42 +1,23 @@
-"""Live preflight without printing private measurements or secrets."""
+"""Explicit one-night probe; prints availability only, never measurements."""
 import asyncio
-from datetime import datetime
-from zoneinfo import ZoneInfo
-import os
-from extended_server import (garmin_extended_catalog, garmin_extended_read,
-                             garmin_get_vo2_max, garmin_get_body_battery_samples,
-                             garmin_get_health_status, garmin_get_health_status_range)
+import json
+import logging
+import sys
+
+logging.disable(logging.CRITICAL)
+from extended_server import garmin_get_nightly_metrics
 
 async def main():
-    catalog = await garmin_extended_catalog()
-    print(f"Additional methods in installed library: {catalog['available_count']}")
-    tz = os.environ.get("GARMIN_REPORT_TIMEZONE")
-    now = datetime.now(ZoneInfo(tz)) if tz else datetime.now().astimezone()
-    day = now.date().isoformat()
-    probes = [
-        ("Health Status", lambda: garmin_get_health_status(day)),
-        ("Health Status history", lambda: garmin_get_health_status_range(day, day)),
-        ("Detailed sleep", lambda: garmin_extended_read("get_daily_sleep", {"cdate": day})),
-        ("Training readiness", lambda: garmin_extended_read("get_training_readiness", {"cdate": day})),
-        ("Training status", lambda: garmin_extended_read("get_training_status", {"cdate": day})),
-        ("Training load", lambda: garmin_extended_read("get_training_four_week_load_balance", {"cdate": day})),
-        ("Endurance", lambda: garmin_extended_read("get_endurance_score", {"startdate": day, "enddate": day})),
-        ("Intraday steps", lambda: garmin_extended_read("get_steps_data", {"cdate": day})),
-        ("Intraday stress", lambda: garmin_extended_read("get_stress_data", {"cdate": day})),
-        ("ECG list", lambda: garmin_extended_read("get_ecg_list", {"start": day, "end": day})),
-        ("Body Battery samples", lambda: garmin_get_body_battery_samples(day, day)),
-        ("VO2 max", lambda: garmin_get_vo2_max(day, day)),
-    ]
-    for label, call in probes:
-        try:
-            result = await call()
-            data = result.get("data", result.get("results", result))
-            empty = data is None or data == [] or data == {} or "no_data" in result
-            if "chunks" in result:
-                empty = all(c["status"] == "no_data" for c in result["chunks"])
-            print(f"{label}: request completed" + (", empty response" if empty else ""))
-        except Exception as exc:
-            print(f"{label}: not confirmed ({type(exc).__name__}); continuing.")
+    if len(sys.argv) not in (2, 3):
+        raise SystemExit('Usage: verify_connection.py YYYY-MM-DD [personal|connect]')
+    try:
+        result = await garmin_get_nightly_metrics(sys.argv[1], sys.argv[2] if len(sys.argv) == 3 else 'personal', True)
+    except Exception:
+        print('Probe failed; check date, source and local setup. No private response logged.')
+        return 1
+    print(json.dumps({'source': result['source'], 'sources': result['sources'],
+                      'fields': result['fields']}, indent=2))
+    return int(any(x['status'] in ('access_error', 'error', 'rate_limited') for x in result['sources'].values()))
 
-if __name__ == "__main__":
-    asyncio.run(main())
+if __name__ == '__main__':
+    raise SystemExit(asyncio.run(main()))

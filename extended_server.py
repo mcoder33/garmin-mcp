@@ -7,6 +7,9 @@ import threading
 
 from garmin_personal_mcp.server import mcp, fetch, parse_range, READS_GARMIN
 from garmin_personal_mcp.garmin_api import in_windows
+from garmin_personal_mcp import garmin_client, sleep, hrv
+from nightly import valid_day, classify_error, response, summarize
+from datetime import date as Date
 from mcp.server.mcpserver.exceptions import ToolError
 
 # These are data reads, not arbitrary method dispatch or an arbitrary URL proxy.
@@ -61,6 +64,12 @@ get_menstrual_cycle_data get_menstrual_data_for_date
 TOKENSTORE = Path(os.environ.get(
     "GARMIN_EXTENDED_TOKENSTORE", "~/.config/garmin-mcp-extended/session"
 )).expanduser()
+class ReadFailure(ToolError):
+    def __init__(self, status):
+        self.status = status
+        super().__init__(f"Garmin read failed: {status}; no response details disclosed.")
+
+
 _client = None
 _lock = threading.Lock()
 
@@ -93,18 +102,18 @@ def invoke_extended(method, parameters):
     with _lock:
         if _client is None:
             if not (TOKENSTORE / "garmin_tokens.json").is_file():
-                raise ToolError("Extended Garmin login required. Run launch.command auth locally.")
+                raise ReadFailure("access_error")
             client = garmin_class()()
             try:
                 client.login(str(TOKENSTORE))
             except Exception as exc:
-                raise ToolError(f"Garmin session unavailable ({type(exc).__name__}). Run launch.command auth.") from None
+                raise ReadFailure(classify_error(exc)) from None
             _client = client
         try:
             return getattr(_client, method)(**parameters)
         except Exception as exc:
             # Do not return HTTP bodies, auth state, or credentials in MCP errors.
-            raise ToolError(f"Garmin {method} failed ({type(exc).__name__}); no data returned.") from None
+            raise ReadFailure(classify_error(exc)) from None
 
 
 @mcp.tool(title="List extended Garmin data", annotations=READS_GARMIN)
@@ -195,6 +204,60 @@ async def garmin_get_body_battery_samples(start: str | None = None,
     return await fetch(lambda c: in_windows(first, last, 31, lambda a, b: c.get(
         "/wellness-service/wellness/bodyBattery/reports/daily",
         params={"startDate": a.isoformat(), "endDate": b.isoformat()})))
+
+
+
+async def nightly_source(call):
+    try:
+        return response(await asyncio.to_thread(call))
+    except ReadFailure as exc:
+        return {"status": exc.status}
+    except Exception as exc:
+        return {"status": classify_error(exc)}
+
+
+@mcp.tool(title="Read nightly Garmin metrics", annotations=READS_GARMIN)
+async def garmin_get_nightly_metrics(date: str, source: str = "personal",
+                                      availability_only: bool = False) -> dict:
+    """Read one night, identified by its ending date YYYY-MM-DD.
+    personal uses the official Personal API; connect requires a separate saved
+    Garmin Connect login. No automatic fallback or extra login. Preserves full
+    returned sleep/HRV data, including skin temperature and Health Status IF
+    supplied. availability_only omits all measurement values and raw responses.
+    unknown means a field was absent, not that the device cannot measure it.
+    unsupported describes the selected API/library, never the user's device.
+    No medical interpretation or reconstruction of Garmin Health Status.
+    """
+    valid_day(date)
+    if source not in ("personal", "connect"):
+        raise ToolError("source must be personal or connect")
+    if source == "personal":
+        day = Date.fromisoformat(date)
+        sources = {
+            "sleep": await nightly_source(lambda: garmin_client.call(lambda c: sleep.get_sleep(c, day))),
+            "hrv": await nightly_source(lambda: garmin_client.call(lambda c: hrv.get_hrv(c, day))),
+            "health_status": {"status": "unsupported", "reason": "no_documented_personal_api_endpoint"},
+        }
+    else:
+        methods = available_methods()
+        sources = {}
+        for label, method in (("sleep", "get_daily_sleep"), ("hrv", "get_hrv_data"),
+                              ("health_status", "get_health_status")):
+            if method not in methods:
+                sources[label] = {"status": "unsupported", "reason": "method_missing_in_installed_library"}
+                continue
+            # Only verified keyword contracts are called; library changes fail closed.
+            try:
+                inspect.signature(methods[method]).bind(None, cdate=date)
+            except TypeError:
+                sources[label] = {"status": "unsupported", "reason": "unverified_method_signature"}
+                continue
+            sources[label] = await nightly_source(lambda m=method: invoke_extended(m, {"cdate": date}))
+    result = {"date": date, "source": source, "fields": summarize(sources), "sources": sources}
+    if availability_only:
+        result["sources"] = {k: {a: b for a, b in v.items() if a != "data"}
+                             for k, v in sources.items()}
+    return result
 
 
 async def prepare_tools():

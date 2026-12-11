@@ -15,22 +15,22 @@ tokenstore.mkdir(parents=True, exist_ok=True, mode=0o700)
 if (tokenstore / "garmin_tokens.json").is_file():
     try:
         Garmin().login(str(tokenstore))
-        print("Saved Garmin login works.")
+        print("Сохранённый вход Garmin работает.")
         sys.exit(0)
     except Exception:
-        print("Garmin login needs to be renewed.")
+        print("Нужен повторный вход Garmin.")
 
-print("Sign in to Garmin Connect for extended metrics.")
-print("Credentials are sent to Garmin; this script does not save your password.")
-email = input("Garmin email: ").strip()
-password = getpass.getpass("Garmin password (hidden): ")
+print("Вход в Garmin Connect для шагов по времени, ЭКГ и других подробных данных.")
+print("Логин и пароль отправляются Garmin; пароль не сохраняется этим скриптом.")
+email = input("Email Garmin: ").strip()
+password = getpass.getpass("Пароль Garmin (ввод скрыт): ")
 try:
     client = Garmin(email, password,
-                    prompt_mfa=lambda: getpass.getpass("Garmin MFA code (hidden): "))
+                    prompt_mfa=lambda: getpass.getpass("Код Garmin (ввод скрыт): "))
     client.login(str(tokenstore))
 except Exception as exc:
-    print(f"Login failed ({type(exc).__name__}). Try again.", file=sys.stderr)
+    print(f"Вход не завершён: {type(exc).__name__}. Попробуй снова.", file=sys.stderr)
     sys.exit(1)
 finally:
     password = None
-print("Garmin login confirmed. Session stored locally.")
+print("Вход Garmin подтверждён. Сессия сохранена локально.")
