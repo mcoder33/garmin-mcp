@@ -1,0 +1,3 @@
+garmin-personal-mcp==0.3.0
+garminconnect==0.3.22
+curl_cffi
